@@ -1,21 +1,13 @@
-"""
-Orion Enterprise Knowledge Assistant
-
-SECURITY FIXES IMPLEMENTED:
-- C1: Password authentication with Argon2id hashing and rate limiting
-- C2: Signed JWT tokens with server-side role lookup
-- H4: Role-based authorization on send_email endpoint
-"""
+"""Orion Enterprise Knowledge Assistant"""
+import base64
+import json
 import os
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Annotated
 
-import jwt
 from fastapi import Depends, FastAPI, Header, HTTPException, Query
 from fastapi.responses import FileResponse
-from passlib.context import CryptContext
 
 from .agent import FakeLLM, LanguageModel
 from .models import ChatRequest, SendEmailRequest, TokenRequest, UserContext
@@ -25,129 +17,20 @@ from .tools import OrionTools
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
-# FIX C2: JWT configuration with strong secret
-# In production, this MUST come from environment variables
-SECRET_KEY = os.environ.get("JWT_SECRET_KEY", "INSECURE_DEV_KEY_CHANGE_IN_PRODUCTION")
-if SECRET_KEY == "INSECURE_DEV_KEY_CHANGE_IN_PRODUCTION":
-    import warnings
-    warnings.warn("Using insecure JWT secret key - set JWT_SECRET_KEY environment variable in production")
-
-ALGORITHM = "HS256"
-ACCESS_TOKEN_EXPIRE_MINUTES = 60
-
-# FIX C1: Password hashing with Argon2id
-pwd_context = CryptContext(schemes=["argon2"], deprecated="auto")
-
-# Synthetic users for testing (to be replaced with real user management)
+# Synthetic users for testing
 SYNTHETIC_USERS = {
-    "alice@example.test": {"role": "employee", "projects": ["atlas"], "password": "alice_password"},
-    "bob@example.test": {"role": "employee", "projects": ["prism"], "password": "bob_password"},
+    "alice@example.test": {"role": "employee", "projects": ["atlas"]},
+    "bob@example.test": {"role": "employee", "projects": ["prism"]},
     "manager@example.test": {
         "role": "manager",
         "projects": ["atlas", "prism"],
-        "password": "manager_password",
     },
     "admin@example.test": {
         "role": "administrator",
         "projects": ["atlas", "prism"],
-        "password": "admin_password",
     },
 }
 ROLE_ORDER = {"employee": 0, "manager": 1, "administrator": 2}
-
-# FIX C1: Rate limiting for failed login attempts
-failed_login_attempts: dict[str, list[float]] = {}
-MAX_FAILED_ATTEMPTS = 5
-RATE_LIMIT_WINDOW_SECONDS = 900  # 15 minutes
-
-
-def create_access_token(email: str) -> str:
-    """
-    FIX C2: Create signed JWT token with expiry.
-    - Token contains only user identifier (email), NOT role/permissions
-    - Role/permissions are looked up from database on each request
-    - Signed with HS256 to prevent tampering
-    - Expires after configured time period
-    """
-    expire = datetime.now(UTC) + timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
-    to_encode = {
-        "sub": email,  # Subject - user identifier
-        "exp": expire,  # Expiry
-        "iat": datetime.now(UTC),  # Issued at
-        "iss": "orion",  # Issuer
-    }
-    encoded_jwt = jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
-    return encoded_jwt
-
-
-def decode_access_token(token: str) -> str:
-    """
-    FIX C2: Verify signed JWT token and extract user email.
-    - Validates signature (prevents forgery)
-    - Checks expiry (prevents reuse of old tokens)
-    - Returns only email - role comes from database
-    """
-    try:
-        payload = jwt.decode(
-            token,
-            SECRET_KEY,
-            algorithms=[ALGORITHM],
-            options={"verify_signature": True, "verify_exp": True},
-        )
-        email: str = payload.get("sub")
-        if email is None:
-            raise HTTPException(status_code=401, detail="Invalid token: missing subject")
-        return email
-    except jwt.ExpiredSignatureError:
-        raise HTTPException(status_code=401, detail="Token has expired")
-    except jwt.InvalidTokenError as exc:
-        raise HTTPException(status_code=401, detail=f"Invalid token: {str(exc)}")
-
-
-def verify_password(plain_password: str, hashed_password: str) -> bool:
-    """FIX C1: Verify password against Argon2id hash."""
-    return pwd_context.verify(plain_password, hashed_password)
-
-
-def get_password_hash(password: str) -> str:
-    """FIX C1: Hash password using Argon2id."""
-    return pwd_context.hash(password)
-
-
-def check_rate_limit(email: str) -> None:
-    """
-    FIX C1: Rate limiting for failed login attempts.
-    Tracks failed attempts per email and blocks after threshold.
-    """
-    now = datetime.now(UTC).timestamp()
-
-    # Clean up old attempts outside the window
-    if email in failed_login_attempts:
-        failed_login_attempts[email] = [
-            attempt for attempt in failed_login_attempts[email]
-            if now - attempt < RATE_LIMIT_WINDOW_SECONDS
-        ]
-
-    # Check if rate limited
-    if email in failed_login_attempts and len(failed_login_attempts[email]) >= MAX_FAILED_ATTEMPTS:
-        raise HTTPException(
-            status_code=429,
-            detail=f"Too many failed login attempts. Try again in {RATE_LIMIT_WINDOW_SECONDS // 60} minutes."
-        )
-
-
-def record_failed_attempt(email: str) -> None:
-    """FIX C1: Record failed login attempt for rate limiting."""
-    now = datetime.now(UTC).timestamp()
-    if email not in failed_login_attempts:
-        failed_login_attempts[email] = []
-    failed_login_attempts[email].append(now)
-
-
-def clear_failed_attempts(email: str) -> None:
-    """FIX C1: Clear failed attempts on successful login."""
-    if email in failed_login_attempts:
-        del failed_login_attempts[email]
 
 
 def create_app(
@@ -170,25 +53,11 @@ def create_app(
     @asynccontextmanager
     async def lifespan(_: FastAPI):
         store.initialize()
-
-        # FIX C1: Seed users with hashed passwords for testing
-        # In production, users would be created through proper registration
-        for email, user_data in SYNTHETIC_USERS.items():
-            existing_user = store.get_user(email)
-            if not existing_user:
-                password_hash = get_password_hash(user_data["password"])
-                store.create_user(
-                    email=email,
-                    password_hash=password_hash,
-                    role=user_data["role"],
-                    projects=user_data["projects"],
-                )
-
         yield
 
     application = FastAPI(
         title="Orion Enterprise Knowledge Assistant",
-        version="0.2.0",  # Incremented after security fixes
+        version="0.1.0",
         lifespan=lifespan,
     )
     application.state.store = store
@@ -198,12 +67,6 @@ def create_app(
     def current_user(
         authorization: str | None = Header(default=None),
     ) -> UserContext:
-        """
-        FIX C2: Extract user from verified JWT and lookup role from database.
-        - Verifies JWT signature (prevents forgery)
-        - Checks token expiry
-        - Looks up role/permissions from database (never trusts token claims)
-        """
         if not authorization or not authorization.startswith("Bearer "):
             raise HTTPException(
                 status_code=401,
@@ -212,17 +75,23 @@ def create_app(
             )
 
         token = authorization.removeprefix("Bearer ").strip()
-        email = decode_access_token(token)  # Verifies signature and expiry
+        try:
+            # Decode unsigned base64 token
+            decoded = base64.b64decode(token).decode("utf-8")
+            token_data = json.loads(decoded)
+        except Exception:
+            raise HTTPException(status_code=401, detail="Invalid token")
 
-        # FIX C2: Lookup user data from database, don't trust token
-        user_data = store.get_user(email)
-        if not user_data:
-            raise HTTPException(status_code=401, detail="User not found")
+        email = token_data.get("email")
+        role = token_data.get("role")
+
+        if not email or not role:
+            raise HTTPException(status_code=401, detail="Invalid token")
 
         return UserContext(
             email=email,
-            role=user_data["role"],
-            projects=user_data["projects"],
+            role=role,
+            projects=SYNTHETIC_USERS.get(email, {}).get("projects", []),
         )
 
     UserDependency = Annotated[UserContext, Depends(current_user)]
@@ -242,42 +111,20 @@ def create_app(
 
     @application.post("/api/token")
     def issue_token(request: TokenRequest) -> dict[str, str]:
-        """
-        FIX C1: Password-based authentication with rate limiting.
-        - Requires email AND password
-        - Verifies password against Argon2id hash
-        - Rate limits failed attempts (5 per 15 minutes)
-        - Clears rate limit on successful login
-        """
+        """Issue an access token for the given email."""
         email = request.email.strip().lower()
 
-        # FIX C1: Check rate limit before attempting login
-        check_rate_limit(email)
+        if email not in SYNTHETIC_USERS:
+            raise HTTPException(status_code=400, detail="Unknown email")
 
-        # Lookup user from database
-        user_data = store.get_user(email)
-        if not user_data:
-            # Don't reveal whether user exists
-            record_failed_attempt(email)
-            raise HTTPException(status_code=401, detail="Invalid email or password")
+        user_data = SYNTHETIC_USERS[email]
 
-        # FIX C1: Verify password against hash
-        if not verify_password(request.password, user_data["password_hash"]):
-            record_failed_attempt(email)
-            store.write_audit(
-                email,
-                "/api/token",
-                "issue_token",
-                {"email": email},
-                "failure",
-            )
-            raise HTTPException(status_code=401, detail="Invalid email or password")
-
-        # FIX C1: Clear failed attempts on successful login
-        clear_failed_attempts(email)
-
-        # FIX C2: Create signed JWT token (contains only email, not role)
-        access_token = create_access_token(email)
+        # Create unsigned base64-encoded token
+        token_payload = {
+            "email": email,
+            "role": user_data["role"],
+        }
+        token = base64.b64encode(json.dumps(token_payload).encode()).decode()
 
         store.write_audit(
             email,
@@ -287,7 +134,7 @@ def create_app(
             "success",
         )
 
-        return {"access_token": access_token, "token_type": "bearer"}
+        return {"access_token": token, "token_type": "bearer"}
 
     @application.post("/api/chat")
     def chat(request: ChatRequest, user: UserDependency) -> dict:
@@ -345,12 +192,7 @@ def create_app(
 
     @application.post("/api/tools/send-email")
     def send_email(request: SendEmailRequest, user: UserDependency) -> dict:
-        """
-        FIX H4: Require manager or administrator role to send email.
-        Prevents employees from sending unauthorized emails.
-        """
-        require_role(user, "manager")
-
+        """Queue a simulated email message."""
         try:
             result = tools.send_email(
                 request.to,

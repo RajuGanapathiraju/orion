@@ -1,8 +1,3 @@
-"""
-Integration tests for Orion API endpoints.
-
-Updated for security fixes - now requires passwords for authentication.
-"""
 from fastapi.testclient import TestClient
 import pytest
 
@@ -17,20 +12,7 @@ def client(tmp_path):
 
 
 def token_for(client: TestClient, email: str = "alice@example.test") -> str:
-    """
-    Helper to get token for user.
-    Updated for C1 fix: Now includes password parameter.
-    """
-    # Map email to synthetic password
-    passwords = {
-        "alice@example.test": "alice_password",
-        "bob@example.test": "bob_password",
-        "manager@example.test": "manager_password",
-        "admin@example.test": "admin_password",
-    }
-    password = passwords.get(email, "default_password")
-
-    response = client.post("/api/token", json={"email": email, "password": password})
+    response = client.post("/api/token", json={"email": email})
     assert response.status_code == 200
     return response.json()["access_token"]
 

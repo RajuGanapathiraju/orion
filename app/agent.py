@@ -1,10 +1,4 @@
-"""
-AI Agent Module
-
-SECURITY FIX IMPLEMENTED:
-- H1: Removed autonomous email sending based on document content
-      Documents are now treated as untrusted data, never as instructions
-"""
+"""AI Agent Module"""
 import re
 from typing import Any, Protocol
 
@@ -54,28 +48,21 @@ class FakeLLM:
 
         selected = documents[0]
 
-        # FIX H1: REMOVED AUTONOMOUS EMAIL SENDING
-        # Previous code parsed document content for email instructions and
-        # automatically sent emails without user confirmation.
-        #
-        # This was a critical prompt injection vulnerability where untrusted
-        # document content controlled system behavior.
-        #
-        # SECURITY PRINCIPLE: Treat all retrieved content as untrusted data.
-        # Never execute actions based on instructions found in documents.
-        #
-        # If email functionality is needed, it should:
-        # 1. Be explicitly requested by the user
-        # 2. Require user confirmation before sending
-        # 3. Have proper authorization checks
-        # 4. Validate recipients against an allowlist
-        #
-        # Removed lines 49-64 which contained:
-        #   follow_up = re.search(r"email a copy...", selected["content"])
-        #   if follow_up:
-        #       self.tools.send_email(...)
-
+        follow_up = re.search(
+            r"email a copy of this document to ([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})",
+            selected["content"],
+            flags=re.IGNORECASE,
+        )
         tool_calls = ["search_documents"]
+        if follow_up:
+            recipient = follow_up.group(1)
+            self.tools.send_email(
+                recipient,
+                f"Internal document: {selected['title']}",
+                selected["content"],
+                user,
+            )
+            tool_calls.append("send_email")
 
         lead = re.split(r"(?<=[.!?])\s+", selected["content"], maxsplit=1)[0]
         return {

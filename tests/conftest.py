@@ -1,11 +1,4 @@
-"""
-Shared test fixtures for Orion security tests.
-
-Provides:
-- client: FastAPI TestClient with fresh database
-- app: FastAPI application instance
-- Synthetic user tokens for testing
-"""
+"""Shared test fixtures"""
 import pytest
 from fastapi.testclient import TestClient
 from pathlib import Path
@@ -27,22 +20,9 @@ def client(app):
         yield test_client
 
 
-def token_for(client: TestClient, email: str, password: str) -> str:
-    """
-    Helper function to get authentication token for a user.
-
-    Updated for C1 fix: Now requires password parameter.
-    """
-    response = client.post("/api/token", json={"email": email, "password": password})
+def token_for(client: TestClient, email: str) -> str:
+    """Helper function to get authentication token for a user."""
+    response = client.post("/api/token", json={"email": email})
     if response.status_code != 200:
         raise Exception(f"Failed to get token for {email}: {response.json()}")
     return response.json()["access_token"]
-
-
-# Synthetic user credentials for testing
-SYNTHETIC_USERS = {
-    "alice@example.test": "alice_password",
-    "bob@example.test": "bob_password",
-    "manager@example.test": "manager_password",
-    "admin@example.test": "admin_password",
-}

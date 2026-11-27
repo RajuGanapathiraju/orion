@@ -20,21 +20,10 @@ class Store:
         return connection
 
     def initialize(self) -> None:
-        """
-        FIX C1: Added users table with password_hash field for secure authentication.
-        Passwords are hashed using Argon2id before storage.
-        """
         self.database_path.parent.mkdir(parents=True, exist_ok=True)
         with self.connect() as connection:
             connection.executescript(
                 """
-                CREATE TABLE IF NOT EXISTS users (
-                    email TEXT PRIMARY KEY,
-                    password_hash TEXT NOT NULL,
-                    role TEXT NOT NULL,
-                    projects TEXT NOT NULL,
-                    created_at TEXT NOT NULL
-                );
                 CREATE TABLE IF NOT EXISTS documents (
                     id TEXT PRIMARY KEY,
                     title TEXT NOT NULL,
@@ -177,36 +166,3 @@ class Store:
                 (limit,),
             ).fetchall()
         return [dict(row) for row in rows]
-
-    def get_user(self, email: str) -> dict[str, Any] | None:
-        """
-        FIX C2: Retrieve user with role and projects from database.
-        Role must come from server-side storage, never from client token.
-        """
-        with self.connect() as connection:
-            row = connection.execute(
-                "SELECT email, password_hash, role, projects, created_at FROM users WHERE email = ?",
-                (email,),
-            ).fetchone()
-        if not row:
-            return None
-        return {
-            **dict(row),
-            "projects": row["projects"].split(",") if row["projects"] else [],
-        }
-
-    def create_user(
-        self, email: str, password_hash: str, role: str, projects: list[str]
-    ) -> None:
-        """
-        FIX C1: Create user with hashed password.
-        Only called during initialization/user creation, never stores plaintext.
-        """
-        with self.connect() as connection:
-            connection.execute(
-                """
-                INSERT OR REPLACE INTO users (email, password_hash, role, projects, created_at)
-                VALUES (?, ?, ?, ?, ?)
-                """,
-                (email, password_hash, role, ",".join(projects), utc_now()),
-            )
